@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import os
 import random
+import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,15 +13,23 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 import astrbot.api.message_components as Comp
 
+from .image_hosting import (
+    CosImageHosting,
+    from_plugin_config,
+    upload_with_fallback,
+)
+
 PLUGIN_DIR = os.path.dirname(__file__)
 IMAGE_DIR = os.path.join(PLUGIN_DIR, "maodie_img")
 
 
-@register("astrbot_plugin_maodie", "Jason.Joestar", "发送随机耄耋图片", "1.1.0")
+@register("astrbot_plugin_maodie", "Jason.Joestar", "发送随机耄耋图片", "1.2.0")
 class MyPlugin(Star):
-    def __init__(self, context: Context):
+    def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
+        self.config = config or {}
         self.image_files = []
+        self._hosting = CosImageHosting(from_plugin_config(self.config), tag="maodie")
 
     async def initialize(self):
         try:
@@ -55,6 +65,18 @@ class MyPlugin(Star):
         return api
 
     async def _upload_image(self, event: AstrMessageEvent, img_path: str) -> tuple[str, str]:
+        """QQ 临时素材优先；满额/失败时回退 COS 签名 URL（配置项可关）。"""
+        data = Path(img_path).read_bytes()
+        suffix = Path(img_path).suffix.lower() or ".jpg"
+
+        async def _qq() -> tuple[str, str]:
+            url, image_id = await self._upload_qq_image(event, img_path)
+            logger.info("插件 'maodie': 图片已通过 QQ 临时素材通道发送")
+            return url, image_id
+
+        return await upload_with_fallback(self._hosting, _qq, data, suffix, tag="maodie")
+
+    async def _upload_qq_image(self, event: AstrMessageEvent, img_path: str) -> tuple[str, str]:
         data = Path(img_path).read_bytes()
         if len(data) > 10 * 1024 * 1024:
             raise RuntimeError("图片超过 10MB")
